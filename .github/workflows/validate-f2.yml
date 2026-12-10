@@ -1,0 +1,75 @@
+# Fork-only validation for the reminder day-count fix. Not part of any upstream pull request.
+name: Validate F2 (reminder day count)
+
+on:
+  push:
+    branches: ['validate/f2-*']
+  workflow_dispatch:
+
+# The token can read this repository and nothing else.
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
+      - name: Versions and commit
+        run: |
+          node --version
+          git log -1 --format='commit %H%n%s'
+      - name: Probe "1 day 9am" around clock changes (prints only)
+        env:
+          EVES: '{"Europe/Berlin":["2027-03-27","2027-10-30"],"America/Los_Angeles":["2027-03-13","2027-11-06"],"America/Nuuk":["2027-03-26"],"America/Santiago":["2027-09-04"],"UTC":["2027-03-27"]}'
+        run: |
+          cat > "$RUNNER_TEMP/probe.mjs" <<'PROBE'
+          import { pathToFileURL } from 'node:url';
+          const w = await import(pathToFileURL(process.cwd() + '/web/when.ts').href);
+          const p = (n) => String(n).padStart(2, '0');
+          const local = (ms) => {
+            if (ms === null) return 'null';
+            const d = new Date(ms);
+            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+          };
+          const tz = process.env.TZ;
+          for (const eve of JSON.parse(process.env.EVES)[tz]) {
+            const [y, m, day] = eve.split('-').map(Number);
+            for (const [h, min] of [[23, 30], [24, 30]]) {
+              const from = new Date(y, m - 1, day, h, min).getTime();
+              console.log(`${tz.padEnd(20)} typed ${local(from)}   "1 day 9am" -> ${local(w.parseWhen('1 day 9am', from))}   "tomorrow 9am" -> ${local(w.parseWhen('tomorrow 9am', from))}`);
+            }
+          }
+          PROBE
+          for tz in Europe/Berlin America/Los_Angeles America/Nuuk America/Santiago UTC; do
+            TZ="$tz" node --no-warnings "$RUNNER_TEMP/probe.mjs"
+          done
+      - name: F2 tests (web/when.test.ts, no dependencies needed)
+        if: ${{ !cancelled() }}
+        run: node --test --test-force-exit web/when.test.ts
+      - name: Install dependencies (from the lockfile, no install scripts)
+        if: ${{ !cancelled() }}
+        run: |
+          corepack enable
+          pnpm --version
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reminder tests (server/remind.test.ts, uses web/when.ts)
+        if: ${{ !cancelled() }}
+        run: node --test --test-force-exit server/remind.test.ts
+      - name: Typecheck
+        if: ${{ !cancelled() }}
+        run: pnpm typecheck
+      - name: Full test suite (compare with the first run)
+        if: ${{ !cancelled() }}
+        run: pnpm test
