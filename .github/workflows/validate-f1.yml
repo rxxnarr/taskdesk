@@ -1,0 +1,46 @@
+# Fork-only validation for the cron day-of-week fix. Not part of any upstream pull request.
+name: Validate F1 (cron day of week)
+
+on:
+  push:
+    branches: ['validate/f1-*']
+  workflow_dispatch:
+
+# The token can read this repository and nothing else.
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
+      - name: Versions and commit
+        run: |
+          node --version
+          git log -1 --format='commit %H%n%s'
+      - name: Install dependencies (from the lockfile, no install scripts)
+        run: |
+          corepack enable
+          pnpm --version
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: F1 tests (server/addjob.test.ts)
+        if: ${{ !cancelled() }}
+        run: node --test --test-force-exit server/addjob.test.ts
+      - name: Typecheck
+        if: ${{ !cancelled() }}
+        run: pnpm typecheck
+      - name: Full test suite (compare with the first run)
+        if: ${{ !cancelled() }}
+        run: pnpm test
